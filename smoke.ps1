@@ -14,6 +14,7 @@ public static class Probe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, string text);
     delegate bool EnumProc(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd, EnumProc proc, IntPtr param);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, StringBuilder text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     public static IntPtr FileNameEdit(IntPtr dialog) {
         IntPtr found = IntPtr.Zero;
@@ -21,6 +22,9 @@ public static class Probe {
             var name = new StringBuilder(64);
             GetClassNameW(child, name, name.Capacity);
             if (name.ToString() != "Edit" || !IsWindowVisible(child)) return true;
+            var value = new StringBuilder(300);
+            SendMessageW(child, 0x0D, (IntPtr)value.Capacity, value);
+            if (!value.ToString().StartsWith("PC-Specs-")) return true;
             found = child;
             return false;
         }, IntPtr.Zero);
@@ -44,7 +48,9 @@ function Rows { [Probe]::SendMessageW($list,0x18B,[IntPtr]::Zero,[IntPtr]::Zero)
 function SaveDialog {
     [void][Probe]::PostMessageW($window,0x111,104,0)
     Wait-Until { [Probe]::FindWindowW('#32770','Сохранить отчёт') -ne [IntPtr]::Zero }
-    return [Probe]::FindWindowW('#32770','Сохранить отчёт')
+    $handle = [Probe]::FindWindowW('#32770','Сохранить отчёт')
+    Wait-Until { [Probe]::FileNameEdit($handle) -ne [IntPtr]::Zero }
+    return $handle
 }
 $app = Start-Process -FilePath $Executable -PassThru
 $file = Join-Path $env:TEMP ("PC-Specs-Проверка-" + [guid]::NewGuid() + ".txt")
