@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Executable)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
 using System.Text;
@@ -11,25 +12,7 @@ public static class Probe {
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, string text);
-    delegate bool EnumProc(IntPtr hwnd, IntPtr param);
-    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd, EnumProc proc, IntPtr param);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, StringBuilder text);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
-    public static IntPtr FileNameEdit(IntPtr dialog) {
-        IntPtr found = IntPtr.Zero;
-        EnumChildWindows(dialog, (child, unused) => {
-            var name = new StringBuilder(64);
-            GetClassNameW(child, name, name.Capacity);
-            if (name.ToString() != "Edit" || !IsWindowVisible(child)) return true;
-            var value = new StringBuilder(300);
-            SendMessageW(child, 0x0D, (IntPtr)value.Capacity, value);
-            if (!value.ToString().StartsWith("PC-Specs-")) return true;
-            found = child;
-            return false;
-        }, IntPtr.Zero);
-        return found;
-    }
+
 }
 '@
 function Wait-Until([scriptblock]$Condition) {
@@ -39,7 +22,7 @@ function Wait-Until([scriptblock]$Condition) {
         if ($app.HasExited) { throw "Process exited: $($app.ExitCode)" }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $limit)
-    throw 'Timed out waiting for the Windows UI.'
+    throw "Timed out waiting for: $Condition"
 }
 function Click([IntPtr]$Control) {
     [void][Probe]::SendMessageW($Control, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -49,7 +32,7 @@ function SaveDialog {
     [void][Probe]::PostMessageW($window,0x111,104,0)
     Wait-Until { [Probe]::FindWindowW('#32770','Сохранить отчёт') -ne [IntPtr]::Zero }
     $handle = [Probe]::FindWindowW('#32770','Сохранить отчёт')
-    Wait-Until { [Probe]::FileNameEdit($handle) -ne [IntPtr]::Zero }
+
     return $handle
 }
 $app = Start-Process -FilePath $Executable -PassThru
@@ -83,14 +66,36 @@ try {
     [void][Probe]::PostMessageW($dialog,0x111,2,0) # IDCANCEL
     Wait-Until { [Probe]::IsWindowEnabled($window) }
     $dialog = SaveDialog
-    $edit = [Probe]::FileNameEdit($dialog)
-    if ($edit -eq [IntPtr]::Zero) { throw 'File name field missing.' }
-    [void][Probe]::SendMessageW($edit,0x0C,[IntPtr]::Zero,$file) # WM_SETTEXT
-    [void][Probe]::PostMessageW($dialog,0x111,1,0) # IDOK
+    $root = [Windows.Automation.AutomationElement]::FromHandle($dialog)
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    $any = [Windows.Automation.Condition]::TrueCondition
+    $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+    function Get-FileNameField {
+        foreach ($item in $root.FindAll($scope, $any)) {
+            $pattern = $null
+            if ($item.TryGetCurrentPattern($valuePattern, [ref]$pattern) -and !$pattern.Current.IsReadOnly -and $pattern.Current.Value -like 'PC-Specs-*') {
+                return $pattern
+            }
+        }
+    }
+    Wait-Until { $null -ne (Get-FileNameField) }
+    (Get-FileNameField).SetValue($file)
+    $button = $root.FindFirst($scope, [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, '1'))
+    if (!$button) { throw 'Save button missing.' }
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-Until { Test-Path -LiteralPath $file }
     if ([IO.File]::ReadAllText($file) -cne $report) { throw 'Export differs from the clipboard report.' }
     [void]$app.CloseMainWindow()
     if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'Application did not close normally.' }
+} catch {
+    if ($root) {
+        foreach ($n in $root.FindAll($scope, $any)) {
+            $v = $null
+            $value = if ($n.TryGetCurrentPattern($valuePattern,[ref]$v)) { $v.Current.Value }
+            Write-Host "$($n.Current.ControlType.ProgrammaticName) id=$($n.Current.AutomationId) name=$($n.Current.Name) value=$value"
+        }
+    }
+    throw
 } finally {
     if (!$app.HasExited) { $app.Kill() }
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
