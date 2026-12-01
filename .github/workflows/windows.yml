@@ -15,6 +15,8 @@ jobs:
       - name: Test downloadable executable
         shell: pwsh
         run: ./smoke.ps1 ./PCSpecsChecker.exe
+      - name: Verify exported report contents and replacement
+        run: cargo test --locked
       - name: Build from Rust sources
         run: cargo build --release --locked
       - name: Test start, refresh, clipboard and text export
