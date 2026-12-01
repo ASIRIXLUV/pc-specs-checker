@@ -1,0 +1,21 @@
+name: Windows build
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test downloadable executable
+        shell: pwsh
+        run: ./smoke.ps1 ./PCSpecsChecker.exe
+      - run: cmake -S . -B build -A x64
+      - run: cmake --build build --config Release
+      - name: Test window, refresh and clipboard
+        shell: pwsh
+        run: ./smoke.ps1 ./build/Release/PCSpecsChecker.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCSpecsChecker-win64
+          path: build/Release/PCSpecsChecker.exe
