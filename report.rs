@@ -74,3 +74,25 @@ pub fn export(owner: HWND, s: &Snapshot) -> Result<bool, String> {
     save(&path, &s.report()).map_err(|e| format!("Не удалось записать файл: {e}"))?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::save;
+    use crate::specs::inspect;
+
+    #[test]
+    fn export_writes_and_replaces_a_utf8_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Отчёт ПК.txt");
+        let mut snapshot = inspect();
+        let first = snapshot.report();
+        save(&path, &first).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), first.as_bytes());
+
+        snapshot.host = "Тестовый компьютер".into();
+        let second = snapshot.report();
+        save(&path, &second).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+}
