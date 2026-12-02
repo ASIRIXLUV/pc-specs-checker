@@ -82,7 +82,6 @@ try {
     Click $start
     Wait-Until { [Probe]::IsWindowVisible($list) -and (Rows) -ge 6 }
     if ([Probe]::IsWindowVisible($start) -or ![Probe]::IsWindowVisible($save)) { throw 'Incorrect results screen.' }
-    Save-Preview "results"
     Click $refresh
     Wait-Until { [Probe]::IsWindowEnabled($refresh) }
     Click $copy
