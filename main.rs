@@ -177,7 +177,6 @@ struct Dial {
     x: i32,
     y: i32,
     radius: i32,
-    button: i32,
 }
 unsafe fn dial(w: HWND, r: RECT) -> Dial {
     let p = |n| px(w, n);
@@ -188,7 +187,6 @@ unsafe fn dial(w: HWND, r: RECT) -> Dial {
         x: r.right / 2,
         y: (r.bottom - p(98)) / 2,
         radius,
-        button: radius - p(23),
     }
 }
 unsafe fn shape_button(w: HWND, id: i32, r: RECT) {
@@ -219,10 +217,10 @@ unsafe fn layout(w: HWND) {
     let scanning = busy();
     let d = dial(w, r);
     let start = area(
-        d.x - d.button,
-        d.y - d.button,
-        d.x + d.button,
-        d.y + d.button,
+        d.x - d.radius,
+        d.y - d.radius,
+        d.x + d.radius,
+        d.y + d.radius,
     );
     let refresh = area(r.right - pad - p(116), p(29), r.right - pad, p(68));
     let copy = area(
@@ -258,7 +256,7 @@ unsafe fn layout(w: HWND) {
         .as_ptr(),
     );
     place(w, LIST, area(pad, p(97), r.right - pad, foot), ready, true);
-    SendDlgItemMessageW(w, LIST, LB_SETITEMHEIGHT, 0, p(78) as isize);
+    SendDlgItemMessageW(w, LIST, LB_SETITEMHEIGHT, 0, p(72) as isize);
     InvalidateRect(w, null(), 0);
 }
 unsafe fn start(w: HWND) {
@@ -349,7 +347,6 @@ unsafe fn background(w: HWND, dc: HDC) {
     GetClientRect(w, &mut r);
     let p = |n| px(w, n);
     let pad = p(26);
-    let unit = GetDpiForWindow(w).max(96) as f32 / 96.;
     FillRect(dc, &r, brush(true));
     let notice = MODEL.with_borrow(|m| m.notice.clone());
     if let Some(s) = snapshot() {
@@ -404,9 +401,6 @@ unsafe fn background(w: HWND, dc: HDC) {
         );
     } else {
         let d = dial(w, r);
-        if let Some(c) = Canvas::new(dc, unit) {
-            c.dial(d.x as f32, d.y as f32, d.radius as f32, unit);
-        }
         let base = d.y + d.radius;
         draw(
             w,
@@ -513,12 +507,18 @@ unsafe fn draw_item(w: HWND, d: &DRAWITEMSTRUCT) {
         let light = (!matches!(id, START | SAVE)) ^ active;
         let center = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         let (x, y) = (center.0 as f32, center.1 as f32);
-        let radius = (r.bottom - r.top) as f32 / 2. - 2. * unit;
+        let outer = (r.bottom - r.top) as f32 / 2. - 2. * unit;
+        let radius = if id == START {
+            outer - 23. * unit
+        } else {
+            outer
+        };
         let mut label = [0u16; 80];
         let n = GetWindowTextW(d.hwndItem, label.as_mut_ptr(), 80);
         let label = String::from_utf16_lossy(&label[..n as usize]);
         if let Some(c) = Canvas::new(dc, 1.35 * unit) {
             if id == START {
+                c.dial(x, y, outer, unit);
                 c.disc(x, y, radius, light);
                 c.ring(x, y, radius, false);
                 if focused {
@@ -611,7 +611,7 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_CTLCOLORLISTBOX => brush(true) as isize,
         WM_ERASEBKGND => 1,
         WM_MEASUREITEM => {
-            (*(lp as *mut MEASUREITEMSTRUCT)).itemHeight = px(w, 78) as u32;
+            (*(lp as *mut MEASUREITEMSTRUCT)).itemHeight = px(w, 72) as u32;
             1
         }
         WM_DRAWITEM => {
