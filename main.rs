@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
+mod drawing;
 mod report;
 mod specs;
 
+use drawing::Canvas;
 use specs::{wide, Snapshot};
 use std::{
     cell::RefCell,
@@ -170,22 +172,82 @@ unsafe fn place(w: HWND, id: i32, r: RECT, visible: bool, enabled: bool) {
     EnableWindow(child, enabled as i32);
     ShowWindow(child, if visible { SW_SHOWNA } else { SW_HIDE });
 }
+// Layout in physical pixels. The instrument shrinks as one unit on short displays.
+struct Dial {
+    x: i32,
+    y: i32,
+    radius: i32,
+    button: i32,
+}
+unsafe fn dial(w: HWND, r: RECT) -> Dial {
+    let p = |n| px(w, n);
+    let radius = ((r.bottom - p(126)) / 2)
+        .clamp(p(84), p(150))
+        .min((r.right - p(48)) / 2);
+    Dial {
+        x: r.right / 2,
+        y: (r.bottom - p(98)) / 2,
+        radius,
+        button: radius - p(23),
+    }
+}
+unsafe fn shape_button(w: HWND, id: i32, r: RECT) {
+    let child = GetDlgItem(w, id);
+    if child.is_null() {
+        return;
+    }
+    let (width, height) = (r.right - r.left, r.bottom - r.top);
+    let region = if id == START {
+        CreateEllipticRgn(0, 0, width + 1, height + 1)
+    } else {
+        CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height)
+    };
+    if !region.is_null() && SetWindowRgn(child, region, 1) == 0 {
+        DeleteObject(region);
+    }
+}
 unsafe fn layout(w: HWND) {
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
+    if r.bottom <= 0 || r.right <= 0 {
+        return;
+    }
     let p = |n| px(w, n);
-    let pad = p(32);
-    let foot = r.bottom - p(76);
+    let pad = p(26);
+    let foot = r.bottom - p(70);
     let ready = snapshot().is_some();
     let scanning = busy();
-    let middle = (r.bottom + p(50)) / 2;
-    place(
-        w,
-        START,
-        area(pad, middle + p(28), pad + p(210), middle + p(76)),
-        !ready,
-        !scanning,
+    let d = dial(w, r);
+    let start = area(
+        d.x - d.button,
+        d.y - d.button,
+        d.x + d.button,
+        d.y + d.button,
     );
+    let refresh = area(r.right - pad - p(116), p(29), r.right - pad, p(68));
+    let copy = area(
+        r.right - pad - p(286),
+        foot + p(13),
+        r.right - pad - p(154),
+        foot + p(53),
+    );
+    let save = area(
+        r.right - pad - p(144),
+        foot + p(13),
+        r.right - pad,
+        foot + p(53),
+    );
+    for (id, rect, visible, enabled) in [
+        (START, start, !ready, !scanning),
+        (REFRESH, refresh, ready, !scanning),
+        (COPY, copy, ready, true),
+        (SAVE, save, ready, true),
+    ] {
+        place(w, id, rect, visible, enabled);
+        if visible {
+            shape_button(w, id, rect);
+        }
+    }
     SetWindowTextW(
         GetDlgItem(w, START),
         wide(if scanning {
@@ -195,39 +257,8 @@ unsafe fn layout(w: HWND) {
         })
         .as_ptr(),
     );
-    place(
-        w,
-        REFRESH,
-        area(r.right - pad - p(114), p(75), r.right - pad, p(113)),
-        ready,
-        !scanning,
-    );
-    place(w, LIST, area(pad, p(142), r.right - pad, foot), ready, true);
-    SendDlgItemMessageW(w, LIST, LB_SETITEMHEIGHT, 0, p(70) as isize);
-    place(
-        w,
-        COPY,
-        area(
-            r.right - pad - p(292),
-            foot + p(19),
-            r.right - pad - p(156),
-            foot + p(57),
-        ),
-        ready,
-        true,
-    );
-    place(
-        w,
-        SAVE,
-        area(
-            r.right - pad - p(146),
-            foot + p(19),
-            r.right - pad,
-            foot + p(57),
-        ),
-        ready,
-        true,
-    );
+    place(w, LIST, area(pad, p(97), r.right - pad, foot), ready, true);
+    SendDlgItemMessageW(w, LIST, LB_SETITEMHEIGHT, 0, p(78) as isize);
     InvalidateRect(w, null(), 0);
 }
 unsafe fn start(w: HWND) {
@@ -313,63 +344,49 @@ unsafe fn command(w: HWND, id: i32) {
         _ => (),
     }
 }
-unsafe fn paint(w: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(w, &mut ps);
+unsafe fn background(w: HWND, dc: HDC) {
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
     let p = |n| px(w, n);
-    let pad = p(32);
-    FillRect(dc, &ps.rcPaint, brush(true));
-    FillRect(dc, &area(0, 0, r.right, p(50)), brush(false));
-    draw(
-        w,
-        dc,
-        "PC Specs Checker",
-        area(pad, 0, r.right - pad, p(50)),
-        17,
-        FW_SEMIBOLD,
-        PAPER,
-        LINE,
-    );
+    let pad = p(26);
+    let unit = GetDpiForWindow(w).max(96) as f32 / 96.;
+    FillRect(dc, &r, brush(true));
     let notice = MODEL.with_borrow(|m| m.notice.clone());
     if let Some(s) = snapshot() {
         draw(
             w,
             dc,
             &s.host,
-            area(r.right / 2, 0, r.right - pad, p(50)),
+            area(pad, p(7), r.right - pad - p(131), p(31)),
             14,
-            FW_NORMAL,
-            PAPER,
-            LINE | DT_RIGHT,
+            FW_SEMIBOLD,
+            INK,
+            LINE,
         );
         draw(
             w,
             dc,
             "Конфигурация",
-            area(pad, p(63), r.right - pad - p(125), p(124)),
+            area(pad, p(29), r.right - pad - p(131), p(84)),
             37,
             FW_BOLD,
             INK,
             LINE,
         );
-        let foot = r.bottom - p(76);
-        for y in [p(141), foot] {
-            FillRect(dc, &area(pad, y, r.right - pad, y + 1), brush(false));
-        }
-        let right = r.right - pad - p(302);
+        let foot = r.bottom - p(70);
+        let right = r.right - pad - p(298);
+        let status = if busy() {
+            "Обновление…"
+        } else if notice.is_empty() {
+            "Проверено"
+        } else {
+            &notice
+        };
         draw(
             w,
             dc,
-            if busy() {
-                "Обновление…"
-            } else if notice.is_empty() {
-                "Проверено"
-            } else {
-                &notice
-            },
-            area(pad, foot + p(12), right, foot + p(39)),
+            status,
+            area(pad, foot + p(8), right, foot + p(36)),
             15,
             FW_SEMIBOLD,
             INK,
@@ -379,123 +396,188 @@ unsafe fn paint(w: HWND) {
             w,
             dc,
             &s.time,
-            area(pad, foot + p(39), right, foot + p(61)),
+            area(pad, foot + p(34), right, foot + p(57)),
             13,
             FW_NORMAL,
             INK,
             LINE,
         );
     } else {
-        let mid = (r.bottom + p(50)) / 2;
+        let d = dial(w, r);
+        if let Some(c) = Canvas::new(dc, unit) {
+            c.dial(d.x as f32, d.y as f32, d.radius as f32, unit);
+        }
+        let base = d.y + d.radius;
         draw(
             w,
             dc,
             "Проверка компьютера",
-            area(pad, mid - p(96), r.right - pad, mid - p(28)),
-            41,
+            area(pad, base + p(15), r.right - pad, base + p(68)),
+            38,
             FW_BOLD,
             INK,
-            LINE,
+            LINE | DT_CENTER,
         );
         let sub = if !notice.is_empty() {
             &notice
         } else if busy() {
             "Читаем характеристики оборудования…"
         } else {
-            "Процессор, графика, память, диски и Windows."
+            "Процессор, графика, память и накопители"
         };
         draw(
             w,
             dc,
             sub,
-            area(pad, mid - p(24), r.right - pad, mid + p(12)),
-            17,
+            area(pad, base + p(67), r.right - pad, base + p(93)),
+            16,
             FW_NORMAL,
             INK,
-            LINE,
+            LINE | DT_CENTER,
         );
     }
-    EndPaint(w, &ps);
 }
 unsafe fn draw_item(w: HWND, d: &DRAWITEMSTRUCT) {
     let dc = d.hDC;
     let r = d.rcItem;
     let p = |n| px(w, n);
+    let unit = GetDpiForWindow(w).max(96) as f32 / 96.;
+    let focused = d.itemState & ODS_FOCUS != 0 && d.itemState & ODS_NOFOCUSRECT == 0;
+    FillRect(dc, &r, brush(true));
     if d.CtlID == LIST as u32 {
-        FillRect(dc, &r, brush(true));
         let Some(s) = snapshot() else {
             return;
         };
         let Some(row) = s.rows.get(d.itemID as usize) else {
             return;
         };
-        let split = r.left + ((r.right - r.left) / 3).min(p(240));
+        let card = area(r.left + 1, r.top + p(3), r.right - 1, r.bottom - p(3));
+        let x = r.left + p(31);
+        let y = (card.top + card.bottom) / 2;
+        if let Some(c) = Canvas::new(dc, unit) {
+            c.rounded(card, p(21) as f32, true, false);
+            if focused {
+                let b = p(3);
+                c.rounded(
+                    area(card.left + b, card.top + b, card.right - b, card.bottom - b),
+                    p(18) as f32,
+                    true,
+                    false,
+                );
+            }
+            c.disc(x as f32, y as f32, p(16) as f32, false);
+            c.icon(row.label, x as f32, y as f32, unit, true);
+        }
+        let split = r.left + ((r.right - r.left) * 35 / 100).clamp(p(155), p(245));
         draw(
             w,
             dc,
             row.label,
-            area(r.left + p(4), r.top, split - p(8), r.bottom),
-            15,
-            FW_NORMAL,
+            area(x + p(24), card.top, split - p(6), card.bottom),
+            14,
+            FW_SEMIBOLD,
             INK,
             LINE,
         );
-        let has_detail = !row.detail.is_empty();
+        let has = !row.detail.is_empty();
         draw(
             w,
             dc,
             &row.value,
             area(
                 split,
-                r.top + if has_detail { p(7) } else { 0 },
-                r.right - p(4),
-                if has_detail { r.top + p(40) } else { r.bottom },
+                if has { y - p(25) } else { card.top },
+                card.right - p(13),
+                if has { y + p(4) } else { card.bottom },
             ),
-            19,
+            18,
             FW_SEMIBOLD,
             INK,
             LINE,
         );
-        if has_detail {
+        if has {
             draw(
                 w,
                 dc,
                 &row.detail,
-                area(split, r.top + p(38), r.right - p(4), r.bottom - p(6)),
-                14,
+                area(split, y + p(3), card.right - p(13), y + p(25)),
+                13,
                 FW_NORMAL,
                 INK,
                 LINE,
             );
         }
-        FillRect(
-            dc,
-            &area(r.left, r.bottom - 1, r.right, r.bottom),
-            brush(false),
-        );
-        if d.itemState & ODS_FOCUS != 0 {
-            DrawFocusRect(dc, &r);
-        }
     } else {
-        let primary = matches!(d.CtlID as i32, START | SAVE);
-        let light = (!primary) ^ (d.itemState & ODS_SELECTED != 0);
-        FillRect(dc, &r, brush(light));
-        FrameRect(dc, &r, brush(false));
+        let id = d.CtlID as i32;
+        let active = d.itemState & ODS_SELECTED != 0;
+        let light = (!matches!(id, START | SAVE)) ^ active;
+        let center = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let (x, y) = (center.0 as f32, center.1 as f32);
+        let radius = (r.bottom - r.top) as f32 / 2. - 2. * unit;
         let mut label = [0u16; 80];
         let n = GetWindowTextW(d.hwndItem, label.as_mut_ptr(), 80);
-        draw(
-            w,
-            dc,
-            &String::from_utf16_lossy(&label[..n as usize]),
-            r,
-            16,
-            FW_SEMIBOLD,
-            if light { INK } else { PAPER },
-            LINE | DT_CENTER,
-        );
-        if d.itemState & ODS_FOCUS != 0 && d.itemState & ODS_NOFOCUSRECT == 0 {
-            let inner = area(r.left + p(4), r.top + p(4), r.right - p(4), r.bottom - p(4));
-            FrameRect(dc, &inner, brush(!light));
+        let label = String::from_utf16_lossy(&label[..n as usize]);
+        if let Some(c) = Canvas::new(dc, 1.35 * unit) {
+            if id == START {
+                c.disc(x, y, radius, light);
+                c.ring(x, y, radius, false);
+                if focused {
+                    c.ring(x, y, radius - 5. * unit, !light);
+                }
+                let cy = y - radius * 0.25;
+                let k = (radius * 0.13).min(18. * unit);
+                c.line((x - k, cy), (x + k, cy), !light);
+                c.line((x + k, cy), (x, cy - k), !light);
+                c.line((x + k, cy), (x, cy + k), !light);
+            } else {
+                c.rounded(r, radius + 2. * unit, light, false);
+                if focused {
+                    let b = p(4);
+                    let inner = area(r.left + b, r.top + b, r.right - b, r.bottom - b);
+                    c.rounded(inner, radius - 3. * unit, light, !light);
+                }
+            }
+        }
+        let fg = if light { INK } else { PAPER };
+        if id == START {
+            let font = if radius < 90. * unit { 15 } else { 20 };
+            let ty = center.1 + (radius * 0.22) as i32;
+            // Short diameters use two complete words instead of ellipsizing the command.
+            if radius < 82. * unit && label == "Начать проверку" {
+                draw(
+                    w,
+                    dc,
+                    "Начать",
+                    area(r.left, ty - p(17), r.right, ty + p(2)),
+                    font,
+                    FW_SEMIBOLD,
+                    fg,
+                    LINE | DT_CENTER,
+                );
+                draw(
+                    w,
+                    dc,
+                    "проверку",
+                    area(r.left, ty + p(1), r.right, ty + p(20)),
+                    font,
+                    FW_SEMIBOLD,
+                    fg,
+                    LINE | DT_CENTER,
+                );
+            } else {
+                draw(
+                    w,
+                    dc,
+                    &label,
+                    area(r.left + p(4), ty - p(19), r.right - p(4), ty + p(19)),
+                    font,
+                    FW_SEMIBOLD,
+                    fg,
+                    LINE | DT_CENTER,
+                );
+            }
+        } else {
+            draw(w, dc, &label, r, 15, FW_SEMIBOLD, fg, LINE | DT_CENTER);
         }
     }
 }
@@ -505,19 +587,31 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             if !controls(w) {
                 return -1;
             }
-            for (which, c) in [(DWMWA_CAPTION_COLOR, INK), (DWMWA_TEXT_COLOR, PAPER)] {
+            for (which, c) in [
+                (DWMWA_CAPTION_COLOR, PAPER),
+                (DWMWA_TEXT_COLOR, INK),
+                (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
+            ] {
                 DwmSetWindowAttribute(w, which as u32, (&c as *const u32).cast(), 4);
             }
             layout(w);
             0
         }
         WM_PAINT => {
-            paint(w);
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(w, &mut ps);
+            background(w, dc);
+            EndPaint(w, &ps);
             0
         }
+        WM_PRINTCLIENT => {
+            background(w, wp as HDC);
+            0
+        }
+        WM_CTLCOLORLISTBOX => brush(true) as isize,
         WM_ERASEBKGND => 1,
         WM_MEASUREITEM => {
-            (*(lp as *mut MEASUREITEMSTRUCT)).itemHeight = px(w, 70) as u32;
+            (*(lp as *mut MEASUREITEMSTRUCT)).itemHeight = px(w, 78) as u32;
             1
         }
         WM_DRAWITEM => {
@@ -570,6 +664,9 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let Some(_graphics) = drawing::Runtime::start() else {
+            return;
+        };
         let class = wide("PCSpecsCheckerRust");
         let instance = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = zeroed();
