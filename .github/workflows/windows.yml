@@ -14,7 +14,7 @@ jobs:
         run: cargo fmt --check
       - name: Test downloadable executable
         shell: pwsh
-        run: ./smoke.ps1 ./PCSpecsChecker.exe
+        run: ./smoke.ps1 ./PCSpecsChecker.exe -PreviewDirectory "$env:RUNNER_TEMP/pc-checker-preview"
       - name: Verify exported report contents and replacement
         run: cargo test --locked
       - name: Build from Rust sources
@@ -26,3 +26,7 @@ jobs:
         with:
           name: PCSpecsChecker-win64
           path: target/release/PCSpecsChecker.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Interface-preview
+          path: ${{ runner.temp }}/pc-checker-preview/*.png
