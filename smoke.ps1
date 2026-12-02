@@ -77,11 +77,17 @@ try {
     }
     Start-Sleep -Milliseconds 500
     if (![Probe]::IsWindowVisible($start) -or [Probe]::IsWindowVisible($list) -or (Rows) -ne 0) { throw 'Expected the initial start screen.' }
+    $initialSize = [Probe+Rect]::new()
+    [void][Probe]::GetClientRect($window,[ref]$initialSize)
+    if ($initialSize.Right -lt 2 * $initialSize.Bottom) { throw "Expected a compact launch window." }
     Test-CircularStart
     Save-Preview "start"
     Click $start
     Wait-Until { [Probe]::IsWindowVisible($list) -and (Rows) -ge 6 }
     if ([Probe]::IsWindowVisible($start) -or ![Probe]::IsWindowVisible($save)) { throw 'Incorrect results screen.' }
+    $resultSize = [Probe+Rect]::new()
+    [void][Probe]::GetClientRect($window,[ref]$resultSize)
+    if ($resultSize.Bottom -le $initialSize.Bottom) { throw "Window did not expand for the report." }
     Click $refresh
     Wait-Until { [Probe]::IsWindowEnabled($refresh) }
     Click $copy
